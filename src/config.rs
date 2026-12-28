@@ -1,5 +1,5 @@
 use crate::crop::CropState;
-use crate::models::{FitMode, ScheduleMode, ThemeMode};
+use crate::models::{FitMode, ScheduleMode, SlideshowInterval, SlideshowPool, ThemeMode};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -94,6 +94,63 @@ impl From<ScheduleModeSer> for ScheduleMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SlideshowIntervalSer {
+    Off,
+    Min15,
+    Min30,
+    Hour1,
+    Daily,
+}
+
+impl From<SlideshowInterval> for SlideshowIntervalSer {
+    fn from(s: SlideshowInterval) -> Self {
+        match s {
+            SlideshowInterval::Off => Self::Off,
+            SlideshowInterval::Min15 => Self::Min15,
+            SlideshowInterval::Min30 => Self::Min30,
+            SlideshowInterval::Hour1 => Self::Hour1,
+            SlideshowInterval::Daily => Self::Daily,
+        }
+    }
+}
+
+impl From<SlideshowIntervalSer> for SlideshowInterval {
+    fn from(s: SlideshowIntervalSer) -> Self {
+        match s {
+            SlideshowIntervalSer::Off => Self::Off,
+            SlideshowIntervalSer::Min15 => Self::Min15,
+            SlideshowIntervalSer::Min30 => Self::Min30,
+            SlideshowIntervalSer::Hour1 => Self::Hour1,
+            SlideshowIntervalSer::Daily => Self::Daily,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SlideshowPoolSer {
+    All,
+    Favorites,
+}
+
+impl From<SlideshowPool> for SlideshowPoolSer {
+    fn from(p: SlideshowPool) -> Self {
+        match p {
+            SlideshowPool::All => Self::All,
+            SlideshowPool::Favorites => Self::Favorites,
+        }
+    }
+}
+
+impl From<SlideshowPoolSer> for SlideshowPool {
+    fn from(p: SlideshowPoolSer) -> Self {
+        match p {
+            SlideshowPoolSer::All => Self::All,
+            SlideshowPoolSer::Favorites => Self::Favorites,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PersistedConfig {
@@ -103,12 +160,19 @@ pub struct PersistedConfig {
     pub avoid_repeating_recent: bool,
     pub show_resolution: bool,
     pub desktop_double_click_toggle: bool,
+    pub sync_lock_screen: bool,
+    pub slideshow_interval: SlideshowIntervalSer,
+    pub slideshow_pool: SlideshowPoolSer,
+    pub slideshow_paused: bool,
     pub link_apps_and_system: bool,
     pub sync_wallpapers_with_theme: bool,
     pub abort_timeout_ms: u32,
     pub schedule_mode: ScheduleModeSer,
     pub light_start_hour: u8,
     pub dark_start_hour: u8,
+    pub sun_city: String,
+    pub sun_lat: f64,
+    pub sun_lon: f64,
     pub fit_mode: FitModeSer,
     pub favorites: Vec<String>,
     pub tone_overrides: HashMap<String, ThemeModeSer>,
@@ -125,12 +189,19 @@ impl Default for PersistedConfig {
             avoid_repeating_recent: true,
             show_resolution: true,
             desktop_double_click_toggle: true,
+            sync_lock_screen: false,
+            slideshow_interval: SlideshowIntervalSer::Off,
+            slideshow_pool: SlideshowPoolSer::All,
+            slideshow_paused: false,
             link_apps_and_system: true,
             sync_wallpapers_with_theme: true,
             abort_timeout_ms: 150,
             schedule_mode: ScheduleModeSer::Manual,
             light_start_hour: 7,
             dark_start_hour: 19,
+            sun_city: "Cairo".to_string(),
+            sun_lat: 30.0444,
+            sun_lon: 31.2357,
             fit_mode: FitModeSer::Fill,
             favorites: Vec::new(),
             tone_overrides: HashMap::new(),

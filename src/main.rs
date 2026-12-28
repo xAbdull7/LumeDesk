@@ -7,6 +7,7 @@ mod fonts;
 mod mock_data;
 mod models;
 mod scanner;
+mod schedule;
 mod theme;
 mod ui;
 mod win32;

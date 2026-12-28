@@ -1,4 +1,5 @@
 pub mod desktop_icons;
+pub mod lockscreen;
 pub mod theme;
 pub mod tray;
 pub mod wallpaper;

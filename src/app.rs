@@ -4,8 +4,8 @@ use crate::fonts::install_system_fonts;
 use crate::mock_data::{default_hotkeys, generate_sample_textures, sample_looks, sample_wallpapers};
 use crate::models::{
     AppSettings, FitMode, HotkeyBinding, LibraryOrientFilter, LibraryToneFilter, LookPreset,
-    MonitorState, NavTab, Orientation, ThemeMode, ThemeSettings, ToastMessage, WallpaperItem,
-    WindowMode,
+    MonitorState, NavTab, Orientation, ScheduleMode, SlideshowInterval, SlideshowPool, ThemeMode,
+    ThemeSettings, ToastMessage, WallpaperItem, WindowMode,
 };
 use crate::scanner::{load_single_entry, spawn_folder_index, IndexEvent, IndexedEntry, ThumbPool};
 use crate::theme::{apply_egui_visuals, Palette};
@@ -17,7 +17,7 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use crate::win32::tray::{TrayEvent, TrayHandle};
 use crate::win32::watcher::FolderWatcher;
 
@@ -83,6 +83,12 @@ pub struct LumeDeskApp {
     pre_scan_count: usize,
     watcher: Option<FolderWatcher>,
     crop_done_rx: Option<Receiver<CropJobDone>>,
+    lockscreen_rx: Option<Receiver<Result<String, String>>>,
+    last_schedule_check: Option<Instant>,
+    last_auto_theme_target: Option<ThemeMode>,
+    pub next_slideshow_at: Option<Instant>,
+    pub schedule_summary: Option<String>,
+    pub schedule_next_label: Option<String>,
     thumb_pool: ThumbPool,
     requested_thumbs: HashSet<usize>,
     tray: Option<TrayHandle>,
@@ -341,6 +347,9 @@ impl LumeDeskApp {
                 schedule_mode: cfg.schedule_mode.into(),
                 light_start_hour: cfg.light_start_hour,
                 dark_start_hour: cfg.dark_start_hour,
+                sun_city: cfg.sun_city,
+                sun_lat: cfg.sun_lat,
+                sun_lon: cfg.sun_lon,
                 last_switch_ms: None,
             },
             settings: AppSettings {
@@ -351,6 +360,10 @@ impl LumeDeskApp {
                 desktop_double_click_toggle: cfg.desktop_double_click_toggle,
                 avoid_repeating_recent: cfg.avoid_repeating_recent,
                 show_resolution: cfg.show_resolution,
+                sync_lock_screen: cfg.sync_lock_screen,
+                slideshow_interval: cfg.slideshow_interval.into(),
+                slideshow_pool: cfg.slideshow_pool.into(),
+                slideshow_paused: cfg.slideshow_paused,
             },
             hotkeys: default_hotkeys(),
             library_search: String::new(),
@@ -379,6 +392,12 @@ impl LumeDeskApp {
             pre_scan_count: 0,
             watcher: None,
             crop_done_rx: None,
+            lockscreen_rx: None,
+            last_schedule_check: None,
+            last_auto_theme_target: None,
+            next_slideshow_at: None,
+            schedule_summary: None,
+            schedule_next_label: None,
             thumb_pool: ThumbPool::new(cc.egui_ctx.clone()),
             requested_thumbs,
             tray: Some(TrayHandle::start(cc.egui_ctx.clone(), real_apps_theme, hwnd_raw)),
@@ -388,6 +407,19 @@ impl LumeDeskApp {
             window_visible: !start_hidden,
             quitting: false,
         };
+
+        // Heartbeat ensures schedule & slideshow evaluate even when hidden in the tray
+        let hb_ctx = cc.egui_ctx.clone();
+        std::thread::Builder::new()
+            .name("lumedesk_heartbeat".into())
+            .spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(10));
+                hb_ctx.request_repaint();
+            })
+            .ok();
+
+        app.reset_slideshow_timer();
+        app.evaluate_schedule_now(&cc.egui_ctx, false);
 
         if !cfg.wallpaper_folder.is_empty() {
             app.start_folder_scan(&cc.egui_ctx);
@@ -480,12 +512,19 @@ impl LumeDeskApp {
             avoid_repeating_recent: self.settings.avoid_repeating_recent,
             show_resolution: self.settings.show_resolution,
             desktop_double_click_toggle: self.settings.desktop_double_click_toggle,
+            sync_lock_screen: self.settings.sync_lock_screen,
+            slideshow_interval: self.settings.slideshow_interval.into(),
+            slideshow_pool: self.settings.slideshow_pool.into(),
+            slideshow_paused: self.settings.slideshow_paused,
             link_apps_and_system: self.theme_settings.link_apps_and_system,
             sync_wallpapers_with_theme: self.theme_settings.sync_wallpapers_with_theme,
             abort_timeout_ms: self.theme_settings.abort_timeout_ms,
             schedule_mode: self.theme_settings.schedule_mode.into(),
             light_start_hour: self.theme_settings.light_start_hour,
             dark_start_hour: self.theme_settings.dark_start_hour,
+            sun_city: self.theme_settings.sun_city.clone(),
+            sun_lat: self.theme_settings.sun_lat,
+            sun_lon: self.theme_settings.sun_lon,
             fit_mode: fit_mode.into(),
             favorites: self.favorites_set.iter().cloned().collect(),
             tone_overrides: self
@@ -844,6 +883,212 @@ impl LumeDeskApp {
             })
             .ok();
         self.crop_done_rx = Some(rx);
+        if mon_id == 0 && self.settings.sync_lock_screen {
+            self.trigger_lockscreen_sync(ctx, wp.file_path, mw, mh, crop, false);
+        }
+    }
+
+    pub fn sync_lock_screen_now(&mut self, ctx: &egui::Context) {
+        let Some(mon0) = self.monitors.get(0).cloned() else {
+            self.push_toast(ctx, "No primary display", "Connect a display");
+            return;
+        };
+        let Some(wp_id) = mon0.wallpaper_id else {
+            self.push_toast(ctx, "Assign Display 1 first", "Need a wallpaper");
+            return;
+        };
+        let Some(wp) = self.wallpaper_by_id(wp_id).cloned() else {
+            return;
+        };
+        if wp.is_sample || wp.file_path.is_empty() {
+            self.push_toast(ctx, "Pick a real folder first", "Lock Screen needs local image");
+            return;
+        }
+        let crop = self.crop_for(0, wp_id);
+        self.trigger_lockscreen_sync(ctx, wp.file_path, mon0.width, mon0.height, crop, true);
+    }
+
+    fn trigger_lockscreen_sync(
+        &mut self,
+        ctx: &egui::Context,
+        src_path: String,
+        mw: u32,
+        mh: u32,
+        crop: CropState,
+        notify_on_ok: bool,
+    ) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        win32::lockscreen::sync_lock_screen_async(src_path, mw, mh, crop, ctx.clone(), tx);
+        self.lockscreen_rx = Some(rx);
+        if notify_on_ok {
+            self.push_toast(ctx, "Syncing Lock Screen…", "Using Display 1 framing");
+        }
+    }
+
+    fn poll_lockscreen_jobs(&mut self, ctx: &egui::Context) {
+        let mut done = None;
+        if let Some(rx) = &self.lockscreen_rx {
+            if let Ok(res) = rx.try_recv() {
+                done = Some(res);
+            }
+        }
+        if let Some(res) = done {
+            self.lockscreen_rx = None;
+            match res {
+                Ok(_) => self.push_toast(ctx, "Lock Screen updated", "Synced with Display 1"),
+                Err(err) => self.push_toast(ctx, "Lock Screen sync failed", err),
+            }
+        }
+    }
+
+    pub fn reset_slideshow_timer(&mut self) {
+        self.next_slideshow_at = if self.settings.slideshow_paused {
+            None
+        } else {
+            self.settings
+                .slideshow_interval
+                .secs()
+                .map(|s| Instant::now() + Duration::from_secs(s))
+        };
+    }
+
+    pub fn set_slideshow_interval(&mut self, interval: SlideshowInterval) {
+        self.settings.slideshow_interval = interval;
+        self.reset_slideshow_timer();
+        self.save_persisted();
+    }
+
+    pub fn set_slideshow_paused(&mut self, paused: bool) {
+        self.settings.slideshow_paused = paused;
+        self.reset_slideshow_timer();
+        self.save_persisted();
+    }
+
+    pub fn slideshow_status_label(&self) -> String {
+        if self.settings.slideshow_interval == SlideshowInterval::Off {
+            return "Off".to_string();
+        }
+        if self.settings.slideshow_paused {
+            return "Paused".to_string();
+        }
+        match self.next_slideshow_at {
+            Some(due) => {
+                let rem = due.saturating_duration_since(Instant::now()).as_secs();
+                if rem >= 3600 {
+                    format!("Next swap in {}h {}m", rem / 3600, (rem % 3600) / 60)
+                } else if rem >= 60 {
+                    format!("Next swap in {}m", (rem + 59) / 60)
+                } else {
+                    format!("Next swap in {rem}s")
+                }
+            }
+            None => "Scheduled".to_string(),
+        }
+    }
+
+    pub fn advance_slideshow(&mut self, ctx: &egui::Context) {
+        let mode = self.theme_settings.apps_theme;
+        let pool: Vec<WallpaperItem> = self
+            .wallpapers
+            .iter()
+            .filter(|w| !w.is_sample && !w.file_path.is_empty())
+            .filter(|w| self.settings.slideshow_pool != SlideshowPool::Favorites || w.favorite)
+            .cloned()
+            .collect();
+        if pool.is_empty() {
+            return;
+        }
+
+        let targets: Vec<(usize, Orientation, Option<usize>)> = self
+            .monitors
+            .iter()
+            .map(|m| (m.id, m.orientation, m.wallpaper_id))
+            .collect();
+
+        for (mon_id, orient, current) in targets {
+            self.shuffle_counter = self.shuffle_counter.wrapping_add(1);
+            let recent = self.recent_history.get(&mon_id).cloned().unwrap_or_default();
+
+            let mut cands: Vec<usize> = pool
+                .iter()
+                .filter(|w| w.orientation == orient && (!w.mood_detected || w.mood == mode))
+                .filter(|w| Some(w.id) != current)
+                .filter(|w| !self.settings.avoid_repeating_recent || !recent.contains(&w.id))
+                .map(|w| w.id)
+                .collect();
+            if cands.is_empty() {
+                cands = pool
+                    .iter()
+                    .filter(|w| w.orientation == orient && Some(w.id) != current)
+                    .map(|w| w.id)
+                    .collect();
+            }
+            if cands.is_empty() {
+                cands = pool
+                    .iter()
+                    .filter(|w| Some(w.id) != current)
+                    .map(|w| w.id)
+                    .collect();
+            }
+            if !cands.is_empty() {
+                let pick = cands[self.shuffle_counter % cands.len()];
+                self.assign_wallpaper(ctx, mon_id, pick);
+            }
+        }
+        self.reset_slideshow_timer();
+    }
+
+    pub fn evaluate_schedule_now(&mut self, ctx: &egui::Context, force_apply: bool) {
+        self.last_schedule_check = Some(Instant::now());
+        if self.theme_settings.schedule_mode == ScheduleMode::Manual {
+            self.schedule_summary = None;
+            self.schedule_next_label = None;
+            self.last_auto_theme_target = None;
+            return;
+        }
+
+        let now = crate::schedule::local_now();
+        let Some(eval) = crate::schedule::evaluate_schedule(
+            self.theme_settings.schedule_mode,
+            self.theme_settings.light_start_hour,
+            self.theme_settings.dark_start_hour,
+            self.theme_settings.sun_lat,
+            self.theme_settings.sun_lon,
+            now,
+        ) else {
+            return;
+        };
+
+        self.schedule_summary = Some(eval.summary);
+        self.schedule_next_label = Some(eval.next_label);
+
+        let transition_due = force_apply || self.last_auto_theme_target != Some(eval.target);
+        if transition_due {
+            self.last_auto_theme_target = Some(eval.target);
+            if self.theme_settings.apps_theme != eval.target {
+                self.set_apps_theme(ctx, eval.target);
+            }
+        }
+    }
+
+    fn poll_scheduler_and_slideshow(&mut self, ctx: &egui::Context) {
+        let should_check = self
+            .last_schedule_check
+            .map(|t| t.elapsed() >= Duration::from_secs(10))
+            .unwrap_or(true);
+        if should_check {
+            self.evaluate_schedule_now(ctx, false);
+        }
+
+        if !self.settings.slideshow_paused && self.settings.slideshow_interval != SlideshowInterval::Off {
+            if let Some(due) = self.next_slideshow_at {
+                if Instant::now() >= due {
+                    self.advance_slideshow(ctx);
+                }
+            } else {
+                self.reset_slideshow_timer();
+            }
+        }
     }
 
     fn poll_crop_jobs(&mut self, ctx: &egui::Context) {
@@ -972,12 +1217,25 @@ impl LumeDeskApp {
                 })
                 .ok();
             self.crop_done_rx = Some(rx);
+            if monitor_id == 0 && self.settings.sync_lock_screen {
+                self.trigger_lockscreen_sync(ctx, wp.file_path, mw, mh, crop, false);
+            }
             return;
         }
 
         match win32::wallpaper::set_monitor_wallpaper(&dev_id, &wp.file_path, fit) {
             Ok(ms) => {
-                self.push_toast(ctx, format!("{} → {}", wp.title, mon_name), format!("{ms:.1} ms"))
+                self.push_toast(ctx, format!("{} → {}", wp.title, mon_name), format!("{ms:.1} ms"));
+                if monitor_id == 0 && self.settings.sync_lock_screen {
+                    self.trigger_lockscreen_sync(
+                        ctx,
+                        wp.file_path,
+                        mw,
+                        mh,
+                        CropState::default(),
+                        false,
+                    );
+                }
             }
             Err(err) => self.push_toast(ctx, "Wallpaper failed", err),
         }
@@ -1381,7 +1639,7 @@ impl LumeDeskApp {
                 (hk.toggle_theme, hk.shuffle_both, hk.next_main, hk.next_vert, hk.toggle_mode);
             for id in hk_ids {
                 if id == t_id {
-                    self.toggle_theme_mode(ctx);
+                    win32::tray::emit_toggle_theme();
                 } else if id == s_id {
                     self.shuffle_both(ctx);
                 } else if id == n1_id {
@@ -1389,7 +1647,7 @@ impl LumeDeskApp {
                 } else if id == n2_id {
                     self.step_monitor_wallpaper(ctx, 1, true);
                 } else if id == m_id {
-                    self.show_window(ctx);
+                    win32::tray::open_main_window_now();
                     self.toggle_window_mode(ctx);
                 }
             }
@@ -1446,6 +1704,8 @@ impl eframe::App for LumeDeskApp {
         self.poll_index(ctx);
         self.poll_thumbs(ctx);
         self.poll_crop_jobs(ctx);
+        self.poll_lockscreen_jobs(ctx);
+        self.poll_scheduler_and_slideshow(ctx);
         self.handle_local_keys(ctx);
         self.step_animations(ctx);
 

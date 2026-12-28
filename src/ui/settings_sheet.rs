@@ -1,6 +1,6 @@
 use crate::app::LumeDeskApp;
 use crate::fonts;
-use crate::models::{FitMode, ScheduleMode, ThemeMode};
+use crate::models::{FitMode, ScheduleMode, SlideshowInterval, SlideshowPool, ThemeMode};
 use crate::theme::Palette;
 use crate::ui::widgets::{self, Icon};
 use eframe::egui::{
@@ -100,7 +100,78 @@ pub fn render(app: &mut LumeDeskApp, ctx: &egui::Context, screen: Rect, p: Palet
                             hairline(ui, p);
                             ui.add_space(10.0);
 
-                            section_heading(ui, p, "DESKTOP");
+                            section_heading(ui, p, "SLIDESHOW");
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Auto-rotate both").font(fonts::regular(12.5)).color(p.label));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let idx = app.settings.slideshow_interval.index();
+                                    if let Some(c) = widgets::segmented_control(
+                                        ui,
+                                        p,
+                                        &["Off", "15m", "30m", "1h", "Day"],
+                                        idx as f32,
+                                        idx,
+                                        48.0,
+                                        28.0,
+                                    ) {
+                                        app.set_slideshow_interval(SlideshowInterval::ALL[c]);
+                                    }
+                                });
+                            });
+                            if app.settings.slideshow_interval != SlideshowInterval::Off {
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Pool").font(fonts::regular(12.0)).color(p.label_2));
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let p_idx = if app.settings.slideshow_pool == SlideshowPool::Favorites { 1 } else { 0 };
+                                        if let Some(c) = widgets::segmented_control(ui, p, &["All", "Favorites"], p_idx as f32, p_idx, 72.0, 26.0) {
+                                            app.settings.slideshow_pool = if c == 1 { SlideshowPool::Favorites } else { SlideshowPool::All };
+                                            changed = true;
+                                        }
+                                    });
+                                });
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(app.slideshow_status_label())
+                                            .font(fonts::regular(11.5))
+                                            .color(p.label_3),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        if widgets::neutral_pill(ui, p, "Next Now", Some(Icon::Shuffle)).clicked() {
+                                            app.advance_slideshow(ctx);
+                                        }
+                                        let p_lbl = if app.settings.slideshow_paused { "Resume" } else { "Pause" };
+                                        if widgets::neutral_pill(ui, p, p_lbl, None).clicked() {
+                                            let paused = app.settings.slideshow_paused;
+                                            app.set_slideshow_paused(!paused);
+                                        }
+                                    });
+                                });
+                            }
+
+                            ui.add_space(10.0);
+                            hairline(ui, p);
+                            ui.add_space(10.0);
+
+                            section_heading(ui, p, "DESKTOP & LOCK SCREEN");
+                            changed |= toggle_row(
+                                ui,
+                                p,
+                                "Sync Lock Screen with Display 1",
+                                "Applies framed crop via WinRT (no admin needed)",
+                                &mut app.settings.sync_lock_screen,
+                            );
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Apply current Display 1").font(fonts::regular(12.0)).color(p.label_2));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if widgets::neutral_pill(ui, p, "Sync Lock Screen", None).clicked() {
+                                        app.sync_lock_screen_now(ctx);
+                                    }
+                                });
+                            });
+                            ui.add_space(6.0);
                             let mut dbl = app.settings.desktop_double_click_toggle;
                             if toggle_row(
                                 ui,
@@ -170,6 +241,7 @@ pub fn render(app: &mut LumeDeskApp, ctx: &egui::Context, screen: Rect, p: Palet
                                             1 => ScheduleMode::FixedTime,
                                             _ => ScheduleMode::SunTimes,
                                         };
+                                        app.evaluate_schedule_now(ctx, true);
                                         changed = true;
                                     }
                                 });
@@ -179,14 +251,59 @@ pub fn render(app: &mut LumeDeskApp, ctx: &egui::Context, screen: Rect, p: Palet
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new("Light").font(fonts::regular(12.0)).color(p.label_2));
                                     if ui.add(egui::DragValue::new(&mut app.theme_settings.light_start_hour).range(0..=23).suffix(":00")).changed() {
+                                        app.evaluate_schedule_now(ctx, true);
                                         changed = true;
                                     }
                                     ui.add_space(12.0);
                                     ui.label(RichText::new("Dark").font(fonts::regular(12.0)).color(p.label_2));
                                     if ui.add(egui::DragValue::new(&mut app.theme_settings.dark_start_hour).range(0..=23).suffix(":00")).changed() {
+                                        app.evaluate_schedule_now(ctx, true);
                                         changed = true;
                                     }
                                 });
+                            } else if app.theme_settings.schedule_mode == ScheduleMode::SunTimes {
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("City (offline)").font(fonts::regular(12.0)).color(p.label_2));
+                                    egui::ComboBox::from_id_salt("sun_city_combo")
+                                        .selected_text(&app.theme_settings.sun_city)
+                                        .show_ui(ui, |ui| {
+                                            for city in crate::schedule::CITY_PRESETS {
+                                                let sel = app.theme_settings.sun_city == city.name;
+                                                if ui.selectable_label(sel, city.name).clicked() {
+                                                    app.theme_settings.sun_city = city.name.to_string();
+                                                    app.theme_settings.sun_lat = city.lat;
+                                                    app.theme_settings.sun_lon = city.lon;
+                                                    app.evaluate_schedule_now(ctx, true);
+                                                    changed = true;
+                                                }
+                                            }
+                                        });
+                                });
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Lat").font(fonts::regular(11.5)).color(p.label_3));
+                                    if ui.add(egui::DragValue::new(&mut app.theme_settings.sun_lat).range(-66.0..=66.0).speed(0.1).fixed_decimals(2)).changed() {
+                                        app.theme_settings.sun_city = "Custom".to_string();
+                                        app.evaluate_schedule_now(ctx, true);
+                                        changed = true;
+                                    }
+                                    ui.add_space(10.0);
+                                    ui.label(RichText::new("Lon").font(fonts::regular(11.5)).color(p.label_3));
+                                    if ui.add(egui::DragValue::new(&mut app.theme_settings.sun_lon).range(-180.0..=180.0).speed(0.1).fixed_decimals(2)).changed() {
+                                        app.theme_settings.sun_city = "Custom".to_string();
+                                        app.evaluate_schedule_now(ctx, true);
+                                        changed = true;
+                                    }
+                                });
+                            }
+                            if let (Some(summary), Some(next_lbl)) = (&app.schedule_summary, &app.schedule_next_label) {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(format!("{summary}  ·  Next: {next_lbl}"))
+                                        .font(fonts::regular(11.0))
+                                        .color(p.label_3),
+                                );
                             }
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {

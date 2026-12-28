@@ -110,6 +110,45 @@ pub enum ScheduleMode {
     SunTimes,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlideshowInterval {
+    Off,
+    Min15,
+    Min30,
+    Hour1,
+    Daily,
+}
+
+impl SlideshowInterval {
+    pub const ALL: [SlideshowInterval; 5] = [
+        SlideshowInterval::Off,
+        SlideshowInterval::Min15,
+        SlideshowInterval::Min30,
+        SlideshowInterval::Hour1,
+        SlideshowInterval::Daily,
+    ];
+
+    pub fn secs(self) -> Option<u64> {
+        match self {
+            SlideshowInterval::Off => None,
+            SlideshowInterval::Min15 => Some(15 * 60),
+            SlideshowInterval::Min30 => Some(30 * 60),
+            SlideshowInterval::Hour1 => Some(60 * 60),
+            SlideshowInterval::Daily => Some(24 * 60 * 60),
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&x| x == self).unwrap_or(0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlideshowPool {
+    All,
+    Favorites,
+}
+
 #[derive(Debug, Clone)]
 pub struct MonitorState {
     pub id: usize,
@@ -174,6 +213,9 @@ pub struct ThemeSettings {
     pub schedule_mode: ScheduleMode,
     pub light_start_hour: u8,
     pub dark_start_hour: u8,
+    pub sun_city: String,
+    pub sun_lat: f64,
+    pub sun_lon: f64,
     pub last_switch_ms: Option<f32>,
 }
 
@@ -186,6 +228,10 @@ pub struct AppSettings {
     pub desktop_double_click_toggle: bool,
     pub avoid_repeating_recent: bool,
     pub show_resolution: bool,
+    pub sync_lock_screen: bool,
+    pub slideshow_interval: SlideshowInterval,
+    pub slideshow_pool: SlideshowPool,
+    pub slideshow_paused: bool,
 }
 
 #[derive(Debug, Clone)]
