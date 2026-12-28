@@ -122,16 +122,24 @@ pub fn apply_egui_visuals(ctx: &egui::Context, p: Palette) {
         Visuals::light()
     };
 
-    visuals.override_text_color = Some(p.label);
+    // Never set override_text_color — it breaks inverted/selected contrast in ComboBox & buttons!
+    visuals.override_text_color = None;
     visuals.panel_fill = p.bg;
     visuals.window_fill = p.surface;
-    visuals.window_stroke = Stroke::new(1.0_f32, p.separator);
-    visuals.window_corner_radius = CornerRadius::same(14);
+    visuals.window_stroke = Stroke::new(1.0_f32, p.separator_strong);
+    visuals.window_corner_radius = CornerRadius::same(12);
     visuals.faint_bg_color = p.track;
     visuals.extreme_bg_color = p.track;
     visuals.hyperlink_color = p.label;
-    visuals.selection.bg_fill = p.solid_bg;
-    visuals.selection.stroke = Stroke::new(1.0_f32, p.on_solid);
+    // Crisp neutral selection pill so text stays 100% readable in both Dark & Light modes
+    visuals.selection.bg_fill = p.seg_selected;
+    visuals.selection.stroke = Stroke::new(1.0_f32, p.label);
+    visuals.popup_shadow = egui::Shadow {
+        offset: [0, 8],
+        blur: 20,
+        spread: 0,
+        color: Color32::from_rgba_unmultiplied(0, 0, 0, if p.dark_t >= 0.5 { 130 } else { 36 }),
+    };
 
     visuals.widgets.noninteractive.bg_fill = p.surface;
     visuals.widgets.noninteractive.weak_bg_fill = p.surface;
@@ -141,21 +149,27 @@ pub fn apply_egui_visuals(ctx: &egui::Context, p: Palette) {
 
     visuals.widgets.inactive.bg_fill = p.track;
     visuals.widgets.inactive.weak_bg_fill = p.track;
-    visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.separator);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.label);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(10);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(9);
 
-    visuals.widgets.hovered.bg_fill = p.hover;
+    visuals.widgets.hovered.bg_fill = p.surface_elevated;
     visuals.widgets.hovered.weak_bg_fill = p.hover;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.separator_strong);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.label);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(10);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(9);
 
-    visuals.widgets.active.bg_fill = p.solid_bg;
-    visuals.widgets.active.weak_bg_fill = p.solid_bg;
-    visuals.widgets.active.bg_stroke = Stroke::NONE;
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.on_solid);
-    visuals.widgets.active.corner_radius = CornerRadius::same(10);
+    visuals.widgets.open.bg_fill = p.seg_selected;
+    visuals.widgets.open.weak_bg_fill = p.seg_selected;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, p.separator_strong);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, p.label);
+    visuals.widgets.open.corner_radius = CornerRadius::same(9);
+
+    visuals.widgets.active.bg_fill = p.seg_selected;
+    visuals.widgets.active.weak_bg_fill = p.seg_selected;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.ring);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.label);
+    visuals.widgets.active.corner_radius = CornerRadius::same(9);
 
     ctx.set_visuals(visuals);
 
@@ -163,6 +177,8 @@ pub fn apply_egui_visuals(ctx: &egui::Context, p: Palette) {
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
     style.spacing.button_padding = egui::vec2(12.0, 6.0);
     style.spacing.slider_width = 148.0;
+    style.spacing.combo_width = 160.0;
+    style.spacing.combo_height = 240.0;
     style.spacing.scroll.bar_width = 5.0;
     style.spacing.scroll.floating = true;
     ctx.set_style(style);

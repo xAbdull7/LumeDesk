@@ -1,6 +1,6 @@
 [package]
 name = "lumedesk"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 description = "Fast Windows dual-monitor wallpaper manager, instant Light/Dark switcher, and desktop icon toggle in pure Rust."
 

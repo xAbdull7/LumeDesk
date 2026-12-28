@@ -1,13 +1,14 @@
-use crate::config::{load_config, save_config, PersistedConfig, SavedLook};
+use crate::config::{load_config, save_config, CollectionDef, PersistedConfig, SavedLook};
 use crate::crop::{self, CropState};
+use crate::dedup::{self, DuplicateGroup};
 use crate::fonts::install_system_fonts;
 use crate::mock_data::{default_hotkeys, generate_sample_textures, sample_looks, sample_wallpapers};
 use crate::models::{
-    AppSettings, FitMode, HotkeyBinding, LibraryOrientFilter, LibraryToneFilter, LookPreset,
-    MonitorState, NavTab, Orientation, ScheduleMode, SlideshowInterval, SlideshowPool, ThemeMode,
-    ThemeSettings, ToastMessage, WallpaperItem, WindowMode,
+    AppSettings, ColorFamily, FitMode, HotkeyBinding, LibraryOrientFilter, LibraryToneFilter,
+    LookPreset, MonitorState, NavTab, Orientation, ScheduleMode, SettingsTab, SlideshowInterval,
+    SlideshowPool, ThemeMode, ThemeSettings, ToastMessage, WallpaperItem, WindowMode,
 };
-use crate::scanner::{load_single_entry, spawn_folder_index, IndexEvent, IndexedEntry, ThumbPool};
+use crate::scanner::{load_single_entry, spawn_folders_index, IndexEvent, IndexedEntry, ThumbPool};
 use crate::theme::{apply_egui_visuals, Palette};
 use crate::win32;
 use crate::{COMPACT_MIN_SIZE, COMPACT_SIZE, STUDIO_MIN_SIZE, STUDIO_SIZE};
@@ -48,9 +49,14 @@ pub struct LumeDeskApp {
     pub active_tab: NavTab,
     pub window_mode: WindowMode,
     pub settings_open: bool,
+    pub settings_tab: SettingsTab,
+    pub dupes_open: bool,
+    pub dupes_scanning: bool,
+    pub duplicate_groups: Vec<DuplicateGroup>,
     pub monitors: Vec<MonitorState>,
     pub wallpapers: Vec<WallpaperItem>,
     pub looks: Vec<LookPreset>,
+    pub collections: Vec<CollectionDef>,
     pub textures: HashMap<usize, TextureHandle>,
     pub brand_icon: TextureHandle,
     pub shadow_tex: TextureHandle,
@@ -60,6 +66,9 @@ pub struct LumeDeskApp {
     pub library_search: String,
     pub library_orient: LibraryOrientFilter,
     pub library_tone: LibraryToneFilter,
+    pub library_color: ColorFamily,
+    pub library_collection: Option<String>,
+    pub new_collection_name: String,
     pub new_look_name: String,
     pub toast: Option<ToastMessage>,
     pub dragging_wp_id: Option<usize>,
@@ -81,7 +90,9 @@ pub struct LumeDeskApp {
     pending_watch_rescan_at: Option<f64>,
     last_prune_removed: usize,
     pre_scan_count: usize,
-    watcher: Option<FolderWatcher>,
+    watchers: Vec<FolderWatcher>,
+    watcher_key: (Vec<String>, bool),
+    dupes_rx: Option<Receiver<Vec<DuplicateGroup>>>,
     crop_done_rx: Option<Receiver<CropJobDone>>,
     lockscreen_rx: Option<Receiver<Result<String, String>>>,
     last_schedule_check: Option<Instant>,
@@ -189,6 +200,17 @@ impl LumeDeskApp {
             .map(|(k, v)| (k.clone(), (*v).into()))
             .collect();
 
+        let mut folders: Vec<String> = cfg
+            .folders
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if folders.is_empty() && !cfg.wallpaper_folder.trim().is_empty() {
+            folders.push(cfg.wallpaper_folder.trim().to_string());
+        }
+        let primary_folder = folders.first().cloned().unwrap_or_default();
+
         let detected = win32::wallpaper::enumerate_monitors().unwrap_or_default();
         let mut monitors = if detected.is_empty() {
             vec![
@@ -198,6 +220,8 @@ impl LumeDeskApp {
                     name: "Display 1".to_string(),
                     width: 2560,
                     height: 1440,
+                    left: 0,
+                    top: 0,
                     orientation: Orientation::Landscape,
                     fit_mode,
                     wallpaper_id: None,
@@ -208,6 +232,8 @@ impl LumeDeskApp {
                     name: "Display 2".to_string(),
                     width: 1080,
                     height: 1920,
+                    left: 2560,
+                    top: -290,
                     orientation: Orientation::Portrait,
                     fit_mode,
                     wallpaper_id: None,
@@ -228,7 +254,9 @@ impl LumeDeskApp {
                             next_wp_id += 1;
                             let mut mood_detected = false;
                             let mut auto_mood = ThemeMode::Dark;
-                            if let Some((thumb, m)) = thumb_opt {
+                            let mut color_family = ColorFamily::Mono;
+                            let mut dhash = None;
+                            if let Some((thumb, m, cf, dh)) = thumb_opt {
                                 let tex = cc.egui_ctx.load_texture(
                                     format!("lumedesk_real_{id}"),
                                     thumb,
@@ -237,6 +265,8 @@ impl LumeDeskApp {
                                 textures.insert(id, tex);
                                 requested_thumbs.insert(id);
                                 auto_mood = m;
+                                color_family = cf;
+                                dhash = Some(dh);
                                 mood_detected = true;
                             }
                             let mood = tone_overrides
@@ -254,6 +284,9 @@ impl LumeDeskApp {
                                 orientation: entry.orientation,
                                 mood,
                                 mood_detected,
+                                color_family,
+                                dhash,
+                                file_size: entry.file_size,
                                 favorite: fav,
                                 is_sample: false,
                                 palette: [0, 0, 0, 0],
@@ -269,6 +302,8 @@ impl LumeDeskApp {
                         name: format!("Display {}", idx + 1),
                         width: dm.width,
                         height: dm.height,
+                        left: dm.left,
+                        top: dm.top,
                         orientation: dm.orientation,
                         fit_mode,
                         wallpaper_id: wp_id,
@@ -277,7 +312,7 @@ impl LumeDeskApp {
                 .collect()
         };
 
-        let looks = if cfg.wallpaper_folder.is_empty() && wallpapers.is_empty() {
+        let looks = if folders.is_empty() && wallpapers.is_empty() {
             wallpapers = sample_wallpapers();
             textures = generate_sample_textures(&cc.egui_ctx, &wallpapers);
             next_wp_id = wallpapers.iter().map(|w| w.id).max().unwrap_or(0) + 1;
@@ -288,7 +323,7 @@ impl LumeDeskApp {
                 m1.wallpaper_id = Some(6);
             }
             sample_looks()
-        } else if cfg.wallpaper_folder.is_empty() {
+        } else if folders.is_empty() {
             let samples = sample_wallpapers();
             let base_id = next_wp_id;
             let sample_tex = generate_sample_textures(&cc.egui_ctx, &samples);
@@ -332,9 +367,14 @@ impl LumeDeskApp {
             active_tab: NavTab::Desk,
             window_mode: WindowMode::Studio,
             settings_open: false,
+            settings_tab: SettingsTab::General,
+            dupes_open: false,
+            dupes_scanning: false,
+            duplicate_groups: Vec::new(),
             monitors,
             wallpapers,
             looks,
+            collections: cfg.collections,
             textures,
             brand_icon,
             shadow_tex,
@@ -353,7 +393,8 @@ impl LumeDeskApp {
                 last_switch_ms: None,
             },
             settings: AppSettings {
-                wallpaper_folder: cfg.wallpaper_folder.clone(),
+                wallpaper_folder: primary_folder,
+                folders: folders.clone(),
                 scan_subfolders: cfg.scan_subfolders,
                 start_with_windows,
                 minimize_to_tray: cfg.minimize_to_tray,
@@ -363,12 +404,16 @@ impl LumeDeskApp {
                 sync_lock_screen: cfg.sync_lock_screen,
                 slideshow_interval: cfg.slideshow_interval.into(),
                 slideshow_pool: cfg.slideshow_pool.into(),
+                slideshow_collection: cfg.slideshow_collection,
                 slideshow_paused: cfg.slideshow_paused,
             },
             hotkeys: default_hotkeys(),
             library_search: String::new(),
             library_orient: LibraryOrientFilter::All,
             library_tone: LibraryToneFilter::All,
+            library_color: ColorFamily::All,
+            library_collection: None,
+            new_collection_name: String::new(),
             new_look_name: String::new(),
             toast: None,
             dragging_wp_id: None,
@@ -390,7 +435,9 @@ impl LumeDeskApp {
             pending_watch_rescan_at: None,
             last_prune_removed: 0,
             pre_scan_count: 0,
-            watcher: None,
+            watchers: Vec::new(),
+            watcher_key: (Vec::new(), false),
+            dupes_rx: None,
             crop_done_rx: None,
             lockscreen_rx: None,
             last_schedule_check: None,
@@ -421,7 +468,7 @@ impl LumeDeskApp {
         app.reset_slideshow_timer();
         app.evaluate_schedule_now(&cc.egui_ctx, false);
 
-        if !cfg.wallpaper_folder.is_empty() {
+        if !folders.is_empty() {
             app.start_folder_scan(&cc.egui_ctx);
         }
 
@@ -433,7 +480,7 @@ impl LumeDeskApp {
     }
 
     pub fn has_real_folder(&self) -> bool {
-        !self.settings.wallpaper_folder.trim().is_empty()
+        !self.settings.folders.is_empty()
     }
 
     pub fn wallpaper_by_id(&self, id: usize) -> Option<&WallpaperItem> {
@@ -473,6 +520,8 @@ impl LumeDeskApp {
                 if !self.tone_overrides.contains_key(&wp.file_path) {
                     wp.mood = res.auto_mood;
                 }
+                wp.color_family = res.color_family;
+                wp.dhash = Some(res.dhash);
                 wp.mood_detected = true;
             }
             uploaded += 1;
@@ -495,6 +544,7 @@ impl LumeDeskApp {
                     mode: l.mode.into(),
                     main_path: m.file_path.clone(),
                     vertical_path: v.file_path.clone(),
+                    collection: None,
                 })
             })
             .collect();
@@ -506,7 +556,8 @@ impl LumeDeskApp {
             .unwrap_or(FitMode::Fill);
 
         let cfg = PersistedConfig {
-            wallpaper_folder: self.settings.wallpaper_folder.clone(),
+            wallpaper_folder: self.settings.folders.first().cloned().unwrap_or_default(),
+            folders: self.settings.folders.clone(),
             scan_subfolders: self.settings.scan_subfolders,
             minimize_to_tray: self.settings.minimize_to_tray,
             avoid_repeating_recent: self.settings.avoid_repeating_recent,
@@ -515,6 +566,7 @@ impl LumeDeskApp {
             sync_lock_screen: self.settings.sync_lock_screen,
             slideshow_interval: self.settings.slideshow_interval.into(),
             slideshow_pool: self.settings.slideshow_pool.into(),
+            slideshow_collection: self.settings.slideshow_collection.clone(),
             slideshow_paused: self.settings.slideshow_paused,
             link_apps_and_system: self.theme_settings.link_apps_and_system,
             sync_wallpapers_with_theme: self.theme_settings.sync_wallpapers_with_theme,
@@ -527,6 +579,7 @@ impl LumeDeskApp {
             sun_lon: self.theme_settings.sun_lon,
             fit_mode: fit_mode.into(),
             favorites: self.favorites_set.iter().cloned().collect(),
+            collections: self.collections.clone(),
             tone_overrides: self
                 .tone_overrides
                 .iter()
@@ -539,34 +592,74 @@ impl LumeDeskApp {
     }
 
     pub fn pick_wallpaper_folder(&mut self, ctx: &egui::Context) {
-        let mut dialog = rfd::FileDialog::new().set_title("Choose Wallpaper Folder");
-        if !self.settings.wallpaper_folder.is_empty() {
-            dialog = dialog.set_directory(&self.settings.wallpaper_folder);
+        self.add_wallpaper_folder(ctx);
+    }
+
+    pub fn add_wallpaper_folder(&mut self, ctx: &egui::Context) {
+        let mut dialog = rfd::FileDialog::new().set_title("Add Wallpaper Folder");
+        if let Some(first) = self.settings.folders.first() {
+            dialog = dialog.set_directory(first);
         }
         if let Some(folder) = dialog.pick_folder() {
-            self.settings.wallpaper_folder = folder.to_string_lossy().to_string();
-            self.wallpapers.retain(|w| !w.is_sample);
-            self.looks.retain(|l| !l.caption.starts_with("Preview"));
-            self.requested_thumbs.clear();
-            self.save_persisted();
-            self.start_folder_scan(ctx);
+            let path = folder.to_string_lossy().to_string();
+            if !self.settings.folders.iter().any(|f| f.eq_ignore_ascii_case(&path)) {
+                self.settings.folders.push(path.clone());
+                self.settings.wallpaper_folder = self.settings.folders.first().cloned().unwrap_or_default();
+                self.wallpapers.retain(|w| !w.is_sample);
+                self.looks.retain(|l| !l.caption.starts_with("Preview"));
+                self.save_persisted();
+                self.start_folder_scan(ctx);
+            } else {
+                self.push_toast(ctx, "Folder already added", path);
+            }
         }
     }
 
+    pub fn remove_wallpaper_folder(&mut self, ctx: &egui::Context, index: usize) {
+        if index >= self.settings.folders.len() {
+            return;
+        }
+        let removed = self.settings.folders.remove(index);
+        self.settings.wallpaper_folder = self.settings.folders.first().cloned().unwrap_or_default();
+        let active_ids: HashSet<usize> = self.monitors.iter().filter_map(|m| m.wallpaper_id).collect();
+        let prefix = removed.to_ascii_lowercase();
+        let mut drop_ids = Vec::new();
+        self.wallpapers.retain(|w| {
+            let in_removed = w.file_path.to_ascii_lowercase().starts_with(&prefix);
+            if in_removed && !active_ids.contains(&w.id) {
+                drop_ids.push(w.id);
+                false
+            } else {
+                true
+            }
+        });
+        for id in drop_ids {
+            self.textures.remove(&id);
+            self.requested_thumbs.remove(&id);
+        }
+        self.save_persisted();
+        self.push_toast(ctx, "Folder removed", removed);
+    }
+
     pub fn start_folder_scan(&mut self, ctx: &egui::Context) {
-        let folder = self.settings.wallpaper_folder.trim().to_string();
-        if folder.is_empty() {
-            self.pick_wallpaper_folder(ctx);
+        if self.settings.folders.is_empty() {
+            self.add_wallpaper_folder(ctx);
             return;
         }
         self.start_folder_scan_inner(ctx, false);
     }
 
     fn start_folder_scan_inner(&mut self, ctx: &egui::Context, quiet: bool) {
-        let folder = self.settings.wallpaper_folder.trim().to_string();
-        if folder.is_empty() || !std::path::Path::new(&folder).is_dir() {
-            if !quiet && !folder.is_empty() {
-                self.push_toast(ctx, "Folder not found", folder);
+        let valid_folders: Vec<String> = self
+            .settings
+            .folders
+            .iter()
+            .filter(|f| std::path::Path::new(f.as_str()).is_dir())
+            .cloned()
+            .collect();
+        if valid_folders.is_empty() {
+            if !quiet && !self.settings.folders.is_empty() {
+                self.push_toast(ctx, "Folders not found", "Check Settings → Library");
             }
             return;
         }
@@ -583,8 +676,8 @@ impl LumeDeskApp {
         self.last_prune_removed = removed;
         self.pre_scan_count = self.wallpapers.len();
         self.indexing = true;
-        self.index_rx = Some(spawn_folder_index(
-            folder,
+        self.index_rx = Some(spawn_folders_index(
+            valid_folders,
             self.settings.scan_subfolders,
             existing,
             ctx.clone(),
@@ -618,27 +711,30 @@ impl LumeDeskApp {
     }
 
     fn poll_watcher(&mut self, ctx: &egui::Context) {
-        let folder = self.settings.wallpaper_folder.trim().to_string();
         let recursive = self.settings.scan_subfolders;
-        let need_restart = match &self.watcher {
-            None => !folder.is_empty() && std::path::Path::new(&folder).is_dir(),
-            Some(w) => w.folder != folder || w.recursive != recursive,
-        };
-        if need_restart {
-            self.watcher = if !folder.is_empty() && std::path::Path::new(&folder).is_dir() {
-                FolderWatcher::start(folder, recursive, ctx.clone())
-            } else {
-                None
-            };
+        let key = (self.settings.folders.clone(), recursive);
+        if self.watcher_key != key {
+            self.watchers.clear();
+            for folder in &key.0 {
+                if std::path::Path::new(folder.as_str()).is_dir() {
+                    if let Some(w) = FolderWatcher::start(folder.clone(), recursive, ctx.clone()) {
+                        self.watchers.push(w);
+                    }
+                }
+            }
+            self.watcher_key = key;
             self.pending_watch_rescan_at = None;
         }
 
-        if let Some(w) = &self.watcher {
+        let mut any_changed = false;
+        for w in &self.watchers {
             if w.poll_changed() {
-                let now = ctx.input(|i| i.time);
-                // 650 ms debounce lets browser finish downloading/renaming big 8K wallpapers
-                self.pending_watch_rescan_at = Some(now + 0.65);
+                any_changed = true;
             }
+        }
+        if any_changed {
+            let now = ctx.input(|i| i.time);
+            self.pending_watch_rescan_at = Some(now + 0.65);
         }
 
         if let Some(due) = self.pending_watch_rescan_at {
@@ -650,6 +746,169 @@ impl LumeDeskApp {
                 ctx.request_repaint_after(Duration::from_millis(120));
             }
         }
+    }
+
+    pub fn create_collection(&mut self, ctx: &egui::Context, raw_name: String) {
+        let name = raw_name.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        if self.collections.iter().any(|c| c.name.eq_ignore_ascii_case(&name)) {
+            self.push_toast(ctx, "Collection exists", name);
+            return;
+        }
+        self.collections.push(CollectionDef {
+            name: name.clone(),
+            paths: Vec::new(),
+        });
+        self.library_collection = Some(name.clone());
+        self.new_collection_name.clear();
+        self.save_persisted();
+        self.push_toast(ctx, format!("Created \"{name}\""), "Right-click any card to add");
+    }
+
+    pub fn delete_collection(&mut self, ctx: &egui::Context, name: &str) {
+        self.collections.retain(|c| c.name != name);
+        if self.library_collection.as_deref() == Some(name) {
+            self.library_collection = None;
+        }
+        if self.settings.slideshow_collection.as_deref() == Some(name) {
+            self.settings.slideshow_collection = None;
+        }
+        self.save_persisted();
+        self.push_toast(ctx, format!("Removed \"{name}\""), "Wallpapers kept");
+    }
+
+    pub fn is_in_collection(&self, col_name: &str, file_path: &str) -> bool {
+        self.collections
+            .iter()
+            .find(|c| c.name == col_name)
+            .is_some_and(|c| c.paths.iter().any(|p| p == file_path))
+    }
+
+    pub fn toggle_in_collection(&mut self, ctx: &egui::Context, col_name: &str, file_path: &str) {
+        let Some(col) = self.collections.iter_mut().find(|c| c.name == col_name) else {
+            return;
+        };
+        if let Some(pos) = col.paths.iter().position(|p| p == file_path) {
+            col.paths.remove(pos);
+            self.push_toast(ctx, format!("Removed from {col_name}"), "");
+        } else {
+            col.paths.push(file_path.to_string());
+            self.push_toast(ctx, format!("Added to {col_name}"), "");
+        }
+        self.save_persisted();
+    }
+
+    pub fn start_duplicate_scan(&mut self, ctx: &egui::Context) {
+        self.dupes_open = true;
+        self.dupes_scanning = true;
+        self.duplicate_groups.clear();
+        let items: Vec<(usize, String, u64, Option<u64>)> = self
+            .wallpapers
+            .iter()
+            .filter(|w| !w.is_sample && !w.file_path.is_empty())
+            .map(|w| (w.id, w.file_path.clone(), w.file_size, w.dhash))
+            .collect();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx_c = ctx.clone();
+        std::thread::Builder::new()
+            .name("lumedesk_dedup".into())
+            .spawn(move || {
+                let groups = dedup::find_duplicates(items);
+                let _ = tx.send(groups);
+                ctx_c.request_repaint();
+            })
+            .ok();
+        self.dupes_rx = Some(rx);
+    }
+
+    fn poll_dupes(&mut self) {
+        let mut done = None;
+        if let Some(rx) = &self.dupes_rx {
+            if let Ok(groups) = rx.try_recv() {
+                done = Some(groups);
+            }
+        }
+        if let Some(mut groups) = done {
+            self.dupes_rx = None;
+            self.dupes_scanning = false;
+            for g in &mut groups {
+                dedup::sort_keep_best(g, &self.wallpapers);
+            }
+            self.duplicate_groups = groups;
+        }
+    }
+
+    pub fn recycle_duplicate(&mut self, ctx: &egui::Context, wp_id: usize) {
+        let Some(wp) = self.wallpaper_by_id(wp_id).cloned() else {
+            return;
+        };
+        match dedup::move_to_recycle_bin(&wp.file_path) {
+            Ok(()) => {
+                self.wallpapers.retain(|w| w.id != wp_id);
+                self.textures.remove(&wp_id);
+                self.requested_thumbs.remove(&wp_id);
+                for g in &mut self.duplicate_groups {
+                    g.wp_ids.retain(|&id| id != wp_id);
+                }
+                self.duplicate_groups.retain(|g| g.wp_ids.len() >= 2);
+                self.looks.retain(|l| l.main_wp_id != wp_id && l.vertical_wp_id != wp_id);
+                self.push_toast(ctx, "Moved to Recycle Bin", wp.title);
+            }
+            Err(err) => self.push_toast(ctx, "Delete failed", err),
+        }
+    }
+
+    pub fn span_wallpaper_across_displays(&mut self, ctx: &egui::Context, wp_id: usize) {
+        let Some(wp) = self.wallpaper_by_id(wp_id).cloned() else {
+            return;
+        };
+        if wp.is_sample || wp.file_path.is_empty() || self.monitors.len() < 2 {
+            self.push_toast(ctx, "Need 2+ displays & real image", "");
+            return;
+        }
+        let mons: Vec<(usize, String, i32, i32, u32, u32)> = self
+            .monitors
+            .iter()
+            .map(|m| (m.id, m.device_id.clone(), m.left, m.top, m.width, m.height))
+            .collect();
+        let src = wp.file_path.clone();
+        let fit = self.monitors.first().map(|m| m.fit_mode).unwrap_or(FitMode::Fill);
+        for m in &mut self.monitors {
+            m.wallpaper_id = Some(wp.id);
+        }
+        self.push_toast(ctx, "Spanning across displays…", wp.title);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx_c = ctx.clone();
+        std::thread::Builder::new()
+            .name("lumedesk_dual_span".into())
+            .spawn(move || {
+                let res = match crop::render_dual_span(&src, &mons, CropState::default()) {
+                    Ok((slices, ms)) => {
+                        let mut err = None;
+                        for (_mid, dev_id, path, _w, _h) in slices {
+                            if let Err(e) = win32::wallpaper::set_monitor_wallpaper(&dev_id, &path, fit) {
+                                err = Some(e);
+                                break;
+                            }
+                        }
+                        match err {
+                            Some(e) => CropJobDone::Err(e),
+                            None => CropJobDone::Ok {
+                                mon_name: "all displays (span)".to_string(),
+                                elapsed_ms: ms,
+                            },
+                        }
+                    }
+                    Err(e) => CropJobDone::Err(e),
+                };
+                let _ = tx.send(res);
+                ctx_c.request_repaint();
+            })
+            .ok();
+        self.crop_done_rx = Some(rx);
     }
 
     fn ingest_indexed_entry(&mut self, entry: IndexedEntry) {
@@ -671,6 +930,9 @@ impl LumeDeskApp {
             orientation: entry.orientation,
             mood,
             mood_detected: override_mood.is_some(),
+            color_family: ColorFamily::Mono,
+            dhash: None,
+            file_size: entry.file_size,
             favorite,
             is_sample: false,
             palette: [0, 0, 0, 0],
@@ -988,11 +1250,19 @@ impl LumeDeskApp {
 
     pub fn advance_slideshow(&mut self, ctx: &egui::Context) {
         let mode = self.theme_settings.apps_theme;
+        let pool_col = self.settings.slideshow_collection.clone();
         let pool: Vec<WallpaperItem> = self
             .wallpapers
             .iter()
             .filter(|w| !w.is_sample && !w.file_path.is_empty())
-            .filter(|w| self.settings.slideshow_pool != SlideshowPool::Favorites || w.favorite)
+            .filter(|w| match self.settings.slideshow_pool {
+                SlideshowPool::All => true,
+                SlideshowPool::Favorites => w.favorite,
+                SlideshowPool::Collection => match &pool_col {
+                    Some(name) => self.is_in_collection(name, &w.file_path),
+                    None => true,
+                },
+            })
             .cloned()
             .collect();
         if pool.is_empty() {
@@ -1339,11 +1609,6 @@ impl LumeDeskApp {
         }
     }
 
-    pub fn toggle_theme_mode(&mut self, ctx: &egui::Context) {
-        let next = self.theme_settings.apps_theme.flipped();
-        self.set_apps_theme(ctx, next);
-    }
-
     pub fn set_apps_theme(&mut self, ctx: &egui::Context, mode: ThemeMode) {
         self.theme_settings.apps_theme = mode;
         if self.theme_settings.link_apps_and_system {
@@ -1658,6 +1923,8 @@ impl LumeDeskApp {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.crop_editor.is_some() {
                 self.crop_editor = None;
+            } else if self.dupes_open {
+                self.dupes_open = false;
             } else if self.settings_open {
                 self.settings_open = false;
             }
@@ -1703,6 +1970,7 @@ impl eframe::App for LumeDeskApp {
         self.poll_watcher(ctx);
         self.poll_index(ctx);
         self.poll_thumbs(ctx);
+        self.poll_dupes();
         self.poll_crop_jobs(ctx);
         self.poll_lockscreen_jobs(ctx);
         self.poll_scheduler_and_slideshow(ctx);

@@ -64,12 +64,12 @@ fn render_studio(app: &mut LumeDeskApp, ctx: &egui::Context, ui: &mut egui::Ui, 
             Vec2::new(mw, mh),
         );
         handle_and_draw_monitor(app, ctx, ui, p, &monitors[0], r, pointer_pos, pointer_released);
-    } else {
+    } else if monitors.len() == 2 {
         let gap = (usable_w * 0.055).clamp(28.0, 56.0);
         let mut main_h = (usable_h * 0.80).min(248.0);
         let mut vert_h = (usable_h * 0.96).min(296.0);
-        let mut main_w = main_h * 16.0 / 9.0;
-        let mut vert_w = vert_h * 9.0 / 16.0;
+        let mut main_w = main_h * (monitors[0].width.max(1) as f32 / monitors[0].height.max(1) as f32);
+        let mut vert_w = vert_h * (monitors[1].width.max(1) as f32 / monitors[1].height.max(1) as f32);
         if main_w + gap + vert_w > usable_w {
             let s = (usable_w - gap) / (main_w + vert_w);
             main_w *= s;
@@ -84,8 +84,27 @@ fn render_studio(app: &mut LumeDeskApp, ctx: &egui::Context, ui: &mut egui::Ui, 
         let main_rect = Rect::from_min_size(Pos2::new(start_x, base_y - main_h), Vec2::new(main_w, main_h));
         let vert_rect = Rect::from_min_size(Pos2::new(start_x + main_w + gap, base_y - vert_h), Vec2::new(vert_w, vert_h));
 
-        for (idx, mon) in monitors.iter().take(2).enumerate() {
-            let r = if idx == 0 { main_rect } else { vert_rect };
+        handle_and_draw_monitor(app, ctx, ui, p, &monitors[0], main_rect, pointer_pos, pointer_released);
+        handle_and_draw_monitor(app, ctx, ui, p, &monitors[1], vert_rect, pointer_pos, pointer_released);
+    } else {
+        // Dynamic physical layout for 3+ monitors using real virtual-desktop bounds
+        let min_x = monitors.iter().map(|m| m.left).min().unwrap_or(0) as f32;
+        let min_y = monitors.iter().map(|m| m.top).min().unwrap_or(0) as f32;
+        let max_x = monitors.iter().map(|m| m.left + m.width as i32).max().unwrap_or(1920) as f32;
+        let max_y = monitors.iter().map(|m| m.top + m.height as i32).max().unwrap_or(1080) as f32;
+        let span_w = (max_x - min_x).max(1.0);
+        let span_h = (max_y - min_y).max(1.0);
+        let scale = (usable_w / span_w).min(usable_h / span_h);
+        let draw_w = span_w * scale;
+        let draw_h = span_h * scale;
+        let ox = stage_rect.center().x - draw_w * 0.5;
+        let oy = stage_rect.top() + top_pad + (usable_h - draw_h) * 0.5;
+        for mon in &monitors {
+            let rx = ox + (mon.left as f32 - min_x) * scale;
+            let ry = oy + (mon.top as f32 - min_y) * scale;
+            let rw = (mon.width as f32 * scale - 10.0).max(40.0);
+            let rh = (mon.height as f32 * scale - 6.0).max(40.0);
+            let r = Rect::from_min_size(Pos2::new(rx + 5.0, ry + 3.0), Vec2::new(rw, rh));
             handle_and_draw_monitor(app, ctx, ui, p, mon, r, pointer_pos, pointer_released);
         }
     }
@@ -112,6 +131,22 @@ fn render_studio(app: &mut LumeDeskApp, ctx: &egui::Context, ui: &mut egui::Ui, 
             fonts::regular(11.5),
             p.label_3,
         );
+    } else if monitors.len() >= 2 {
+        if let Some(wp_id) = monitors[0].wallpaper_id {
+            let span_rect = Rect::from_min_size(
+                Pos2::new(stage_rect.right() - 134.0, stage_rect.top() + 14.0),
+                Vec2::new(120.0, 28.0),
+            );
+            let mut span_ui = ui.new_child(egui::UiBuilder::new().max_rect(span_rect));
+            span_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::neutral_pill(ui, p, "Span Both", Some(Icon::Crop))
+                    .on_hover_text("Span Display 1 wallpaper seamlessly across all displays")
+                    .clicked()
+                {
+                    app.span_wallpaper_across_displays(ctx, wp_id);
+                }
+            });
+        }
     }
 
     ui.add_space(gap_1);

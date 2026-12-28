@@ -89,6 +89,70 @@ impl FitMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorFamily {
+    All,
+    Warm,
+    Cool,
+    Emerald,
+    Purple,
+    Mono,
+}
+
+impl ColorFamily {
+    pub const FILTERS: [ColorFamily; 6] = [
+        ColorFamily::All,
+        ColorFamily::Warm,
+        ColorFamily::Cool,
+        ColorFamily::Emerald,
+        ColorFamily::Purple,
+        ColorFamily::Mono,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ColorFamily::All => "All",
+            ColorFamily::Warm => "Warm",
+            ColorFamily::Cool => "Cool",
+            ColorFamily::Emerald => "Green",
+            ColorFamily::Purple => "Purple",
+            ColorFamily::Mono => "Mono",
+        }
+    }
+
+    pub fn swatch(self) -> [u8; 3] {
+        match self {
+            ColorFamily::All => [142, 142, 147],
+            ColorFamily::Warm => [249, 115, 22],
+            ColorFamily::Cool => [59, 130, 246],
+            ColorFamily::Emerald => [34, 197, 94],
+            ColorFamily::Purple => [168, 85, 247],
+            ColorFamily::Mono => [120, 120, 128],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    General,
+    Library,
+    Appearance,
+    Shortcuts,
+}
+
+impl SettingsTab {
+    pub const ALL: [SettingsTab; 4] = [
+        SettingsTab::General,
+        SettingsTab::Library,
+        SettingsTab::Appearance,
+        SettingsTab::Shortcuts,
+    ];
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&t| t == self).unwrap_or(0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LibraryOrientFilter {
     All,
     Landscape,
@@ -147,6 +211,7 @@ impl SlideshowInterval {
 pub enum SlideshowPool {
     All,
     Favorites,
+    Collection,
 }
 
 #[derive(Debug, Clone)]
@@ -156,6 +221,8 @@ pub struct MonitorState {
     pub name: String,
     pub width: u32,
     pub height: u32,
+    pub left: i32,
+    pub top: i32,
     pub orientation: Orientation,
     pub fit_mode: FitMode,
     pub wallpaper_id: Option<usize>,
@@ -179,6 +246,9 @@ pub struct WallpaperItem {
     pub orientation: Orientation,
     pub mood: ThemeMode,
     pub mood_detected: bool,
+    pub color_family: ColorFamily,
+    pub dhash: Option<u64>,
+    pub file_size: u64,
     pub favorite: bool,
     pub is_sample: bool,
     pub palette: [u32; 4],
@@ -222,6 +292,7 @@ pub struct ThemeSettings {
 #[derive(Debug, Clone)]
 pub struct AppSettings {
     pub wallpaper_folder: String,
+    pub folders: Vec<String>,
     pub scan_subfolders: bool,
     pub start_with_windows: bool,
     pub minimize_to_tray: bool,
@@ -231,6 +302,7 @@ pub struct AppSettings {
     pub sync_lock_screen: bool,
     pub slideshow_interval: SlideshowInterval,
     pub slideshow_pool: SlideshowPool,
+    pub slideshow_collection: Option<String>,
     pub slideshow_paused: bool,
 }
 

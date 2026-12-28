@@ -9,12 +9,12 @@ Assign separate wallpapers to each display, frame every crop interactively, togg
 
 <br />
 
-[![Release](https://img.shields.io/badge/release-v0.5.0-F97316?style=flat-square)](https://github.com/xAbdull7/LumeDesk/releases/latest)
+[![Release](https://img.shields.io/badge/release-v0.6.0-F97316?style=flat-square)](https://github.com/xAbdull7/LumeDesk/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-1C1C1E?style=flat-square)]()
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust%20%2B%20egui-111318?style=flat-square)]()
 [![License: MIT](https://img.shields.io/badge/license-MIT-34C759?style=flat-square)](LICENSE)
 
-[**Download v0.5.0 (Windows x64)**](https://github.com/xAbdull7/LumeDesk/releases/latest) &nbsp;·&nbsp; [Features](#-features) &nbsp;·&nbsp; [Shortcuts](#-shortcuts--quick-actions) &nbsp;·&nbsp; [Build from Source](#-build-from-source)
+[**Download v0.6.0 (Windows x64)**](https://github.com/xAbdull7/LumeDesk/releases/latest) &nbsp;·&nbsp; [Features](#-features) &nbsp;·&nbsp; [Shortcuts](#-shortcuts--quick-actions) &nbsp;·&nbsp; [Build from Source](#-build-from-source)
 
 </div>
 
@@ -34,6 +34,11 @@ Assign separate wallpapers to each display, frame every crop interactively, togg
 - **Offline Light ↔ Dark Scheduler** — Switch automatically on a fixed schedule (`Light` / `Dark` hours) or by real local **Sunrise / Sunset** calculated 100% offline via the NOAA solar equation (23 built-in cities + manual Lat/Lon, zero GPS or network).
 - **Synchronized Slideshow** — Auto-rotate both displays (`15m / 30m / 1h / Day`) from All wallpapers or Favorites, matching your current Light/Dark mood with Pause/Resume and Next Now.
 - **WinRT Lock Screen Sync** — Optionally sync your Windows Lock Screen with `Display 1` (including your exact saved **Frame** crop) via `LockScreen::SetImageFileAsync` with zero admin rights.
+- **Multi-Folder Library & Live Watch** — Add and remove multiple wallpaper folders simultaneously; `ReadDirectoryChangesW` watches all of them in real time.
+- **Collections & Color Palette Filter** — Organize wallpapers into custom sets (*Work*, *Gaming*, *Minimal*), filter instantly by dominant color family (*Warm*, *Cool*, *Green*, *Purple*, *Mono*), and drive your **Slideshow** from any collection.
+- **Two-Pass Duplicate Finder** — Fast exact-hash + perceptual `dHash` detector (`<= 6` Hamming distance) that keeps the highest-resolution copy and moves extras safely to the Windows **Recycle Bin**.
+- **Dual-Span Crop & 3+ Display Layout** — Span any wide wallpaper seamlessly across 2, 3, or more displays using their real physical positions and height offsets (`Span Both`).
+- **Tabbed Settings** — Clean 4-tab Apple-style settings sheet (**General | Library | Appearance | Shortcuts**) with zero cramped scrolling.
 
 ---
 
@@ -99,7 +104,8 @@ cargo build --release
 src/
 ├── main.rs               # Entry point & native window config
 ├── app.rs                # State, actions, hotkeys, watcher & scan orchestration
-├── crop.rs               # Bijective cover-crop UV math & CatmullRom JPEG renderer
+├── crop.rs               # Bijective cover-crop UV math, Dual-Span & JPEG renderer
+├── dedup.rs              # Exact-hash + perceptual dHash duplicate finder & Recycle Bin
 ├── scanner.rs            # Header-only indexer & multi-threaded lazy thumbnail pool
 ├── schedule.rs           # Offline NOAA sunrise/sunset & fixed-hour scheduler
 ├── config.rs             # JSON config persistence (%APPDATA%\LumeDesk)
@@ -118,7 +124,8 @@ src/
     ├── library.rs        # Responsive 1:1 grid with [1]/[2] hover pills
     ├── looks.rs          # Paired Light/Dark presets + Suggest Pair
     ├── crop_modal.rs     # Interactive Pan & Zoom frame editor
-    └── settings_sheet.rs # Folder, startup, tray & hotkeys sheet
+    ├── dupes_modal.rs    # Duplicate review modal (safe Recycle Bin)
+    └── settings_sheet.rs # Tabbed General/Library/Appearance/Shortcuts sheet
 ```
 
 ---

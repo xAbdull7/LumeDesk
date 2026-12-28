@@ -160,6 +160,92 @@ pub fn render_cropped_wallpaper(
     ))
 }
 
+/// Renders a wide image across ALL connected monitors using their real physical positions
+/// (virtual desktop bounding box including vertical offsets & aspect differences).
+/// Returns `(device_id, rendered_jpeg_path, mon_width, mon_height)` per monitor.
+pub fn render_dual_span(
+    src_path: &str,
+    monitors: &[(usize, String, i32, i32, u32, u32)],
+    crop: CropState,
+) -> Result<(Vec<(usize, String, String, u32, u32)>, f32), String> {
+    if monitors.is_empty() {
+        return Err("No monitors found".to_string());
+    }
+    let start = std::time::Instant::now();
+    let dir = rendered_dir();
+    let _ = fs::create_dir_all(&dir);
+
+    let min_x = monitors.iter().map(|m| m.2).min().unwrap_or(0);
+    let min_y = monitors.iter().map(|m| m.3).min().unwrap_or(0);
+    let max_x = monitors
+        .iter()
+        .map(|m| m.2 + m.4 as i32)
+        .max()
+        .unwrap_or(1920);
+    let max_y = monitors
+        .iter()
+        .map(|m| m.3 + m.5 as i32)
+        .max()
+        .unwrap_or(1080);
+
+    let span_w = (max_x - min_x).max(1) as u32;
+    let span_h = (max_y - min_y).max(1) as u32;
+
+    let img = image::open(Path::new(src_path))
+        .map_err(|e| format!("Failed to open image: {e}"))?;
+    let iw = img.width().max(1);
+    let ih = img.height().max(1);
+    let uv = compute_uv(iw, ih, span_w, span_h, crop);
+
+    let sx0 = uv.left() * iw as f32;
+    let sy0 = uv.top() * ih as f32;
+    let sw = uv.width() * iw as f32;
+    let sh = uv.height() * ih as f32;
+
+    let mut h_base = DefaultHasher::new();
+    src_path.hash(&mut h_base);
+    span_w.hash(&mut h_base);
+    span_h.hash(&mut h_base);
+    let hash_id = h_base.finish();
+
+    let mut out = Vec::with_capacity(monitors.len());
+    for (mon_id, dev_id, left, top, mw, mh) in monitors {
+        let rx = (*left - min_x) as f32 / span_w as f32;
+        let ry = (*top - min_y) as f32 / span_h as f32;
+        let rw = *mw as f32 / span_w as f32;
+        let rh = *mh as f32 / span_h as f32;
+
+        let x0 = (sx0 + rx * sw).round().clamp(0.0, (iw - 1) as f32) as u32;
+        let y0 = (sy0 + ry * sh).round().clamp(0.0, (ih - 1) as f32) as u32;
+        let cw = (rw * sw).round().clamp(1.0, (iw - x0) as f32) as u32;
+        let ch = (rh * sh).round().clamp(1.0, (ih - y0) as f32) as u32;
+
+        let cropped = img.crop_imm(x0, y0, cw, ch);
+        let tw = (*mw).clamp(320, 7680);
+        let th = (*mh).clamp(320, 7680);
+        let resized = if cropped.width() != tw || cropped.height() != th {
+            cropped.resize_exact(tw, th, FilterType::CatmullRom)
+        } else {
+            cropped
+        };
+        let rgb = resized.to_rgb8();
+        let out_path = dir.join(format!("span_{hash_id:016x}_m{mon_id}.jpg"));
+        let file = File::create(&out_path).map_err(|e| format!("Span cache write failed: {e}"))?;
+        let mut enc = JpegEncoder::new_with_quality(BufWriter::new(file), 93);
+        enc.encode_image(&rgb)
+            .map_err(|e| format!("Span JPEG encode failed: {e}"))?;
+        out.push((
+            *mon_id,
+            dev_id.clone(),
+            out_path.to_string_lossy().to_string(),
+            *mw,
+            *mh,
+        ));
+    }
+
+    Ok((out, start.elapsed().as_secs_f32() * 1000.0))
+}
+
 /// Loads a crisp up-to-1280px preview image for the interactive Frame Editor modal.
 pub fn load_editor_preview(src_path: &str) -> Option<ColorImage> {
     let img = image::open(Path::new(src_path)).ok()?;

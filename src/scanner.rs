@@ -1,5 +1,5 @@
 use crate::config::thumbs_dir;
-use crate::models::{Orientation, ThemeMode};
+use crate::models::{ColorFamily, Orientation, ThemeMode};
 use crate::win32::to_wide;
 use eframe::egui::{self, ColorImage};
 use image::imageops::FilterType;
@@ -27,6 +27,7 @@ pub struct IndexedEntry {
     pub file_name: String,
     pub width: u32,
     pub height: u32,
+    pub file_size: u64,
     pub orientation: Orientation,
 }
 
@@ -45,6 +46,8 @@ pub struct ThumbResult {
     pub id: usize,
     pub image: ColorImage,
     pub auto_mood: ThemeMode,
+    pub color_family: ColorFamily,
+    pub dhash: u64,
 }
 
 /// Multi-threaded lazy thumbnail worker pool (reads disk cache -> Windows Shell cache -> image fallback).
@@ -84,13 +87,15 @@ impl ThumbPool {
                         let Ok(req) = req else {
                             break;
                         };
-                        if let Some((image, auto_mood)) =
+                        if let Some((image, auto_mood, color_family, dhash)) =
                             load_or_build_thumb(Path::new(&req.path), req.orientation)
                         {
                             let _ = tx.send(ThumbResult {
                                 id: req.id,
                                 image,
                                 auto_mood,
+                                color_family,
+                                dhash,
                             });
                             ctx_c.request_repaint();
                         }
@@ -167,6 +172,102 @@ fn mood_from_lum(lum: f32) -> ThemeMode {
     }
 }
 
+/// Classifies the dominant palette family using a saturation-weighted HSV histogram.
+pub fn dominant_color_family(rgb: &[u8]) -> ColorFamily {
+    let mut bins = [0.0_f64; 4]; // Warm, Cool, Emerald, Purple
+    let mut sat_sum = 0.0_f64;
+    let mut count = 0usize;
+
+    for c in rgb.chunks_exact(3) {
+        let r = c[0] as f64 / 255.0;
+        let g = c[1] as f64 / 255.0;
+        let b = c[2] as f64 / 255.0;
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let delta = max - min;
+        let sat = if max > 0.0001 { delta / max } else { 0.0 };
+        count += 1;
+        sat_sum += sat;
+        if sat < 0.16 || max < 0.10 {
+            continue;
+        }
+        let mut h = if delta < 0.0001 {
+            0.0
+        } else if (max - r).abs() < 1e-6 {
+            60.0 * (((g - b) / delta).rem_euclid(6.0))
+        } else if (max - g).abs() < 1e-6 {
+            60.0 * ((b - r) / delta + 2.0)
+        } else {
+            60.0 * ((r - g) / delta + 4.0)
+        };
+        if h < 0.0 {
+            h += 360.0;
+        }
+        let weight = sat * max;
+        if !(55.0..340.0).contains(&h) || h < 55.0 {
+            bins[0] += weight; // Warm (red / orange / gold)
+        } else if h < 168.0 {
+            bins[2] += weight; // Emerald / Green
+        } else if h < 252.0 {
+            bins[1] += weight; // Cool (cyan / blue)
+        } else {
+            bins[3] += weight; // Purple / Magenta / Pink
+        }
+    }
+
+    if count == 0 || (sat_sum / count as f64) < 0.14 {
+        return ColorFamily::Mono;
+    }
+    let total_color: f64 = bins.iter().sum();
+    if total_color < count as f64 * 0.03 {
+        return ColorFamily::Mono;
+    }
+    let mut best_i = 0usize;
+    let mut best_v = -1.0_f64;
+    for (i, &v) in bins.iter().enumerate() {
+        if v > best_v {
+            best_v = v;
+            best_i = i;
+        }
+    }
+    match best_i {
+        0 => ColorFamily::Warm,
+        1 => ColorFamily::Cool,
+        2 => ColorFamily::Emerald,
+        _ => ColorFamily::Purple,
+    }
+}
+
+/// 64-bit perceptual difference hash (9×8 grayscale) for near-duplicate detection.
+pub fn compute_dhash(rgb: &[u8], w: usize, h: usize) -> u64 {
+    if w < 2 || h < 2 || rgb.len() < w * h * 3 {
+        return 0;
+    }
+    let mut grid = [0.0_f32; 9 * 8];
+    for gy in 0..8 {
+        let py = ((gy as f32 + 0.5) * h as f32 / 8.0) as usize;
+        let py = py.min(h - 1);
+        for gx in 0..9 {
+            let px = ((gx as f32 + 0.5) * w as f32 / 9.0) as usize;
+            let px = px.min(w - 1);
+            let idx = (py * w + px) * 3;
+            grid[gy * 9 + gx] =
+                0.299 * rgb[idx] as f32 + 0.587 * rgb[idx + 1] as f32 + 0.114 * rgb[idx + 2] as f32;
+        }
+    }
+    let mut hash = 0u64;
+    let mut bit = 0u32;
+    for gy in 0..8 {
+        for gx in 0..8 {
+            if grid[gy * 9 + gx] > grid[gy * 9 + gx + 1] {
+                hash |= 1u64 << bit;
+            }
+            bit += 1;
+        }
+    }
+    hash
+}
+
 /// Fast path: asks Windows Explorer's pre-built Shell Thumbnail Cache for an instant 320px bitmap.
 /// Avoids decoding huge 8K JPEGs completely whenever Windows already cached the file!
 fn shell_thumbnail_rgb(path: &Path, max_dim: i32) -> Option<RgbImage> {
@@ -239,7 +340,10 @@ fn shell_thumbnail_rgb(path: &Path, max_dim: i32) -> Option<RgbImage> {
     }
 }
 
-pub fn load_or_build_thumb(path: &Path, orientation: Orientation) -> Option<(ColorImage, ThemeMode)> {
+pub fn load_or_build_thumb(
+    path: &Path,
+    orientation: Orientation,
+) -> Option<(ColorImage, ThemeMode, ColorFamily, u64)> {
     let mtime = fs::metadata(path)
         .and_then(|m| m.modified())
         .ok()
@@ -275,8 +379,10 @@ pub fn load_or_build_thumb(path: &Path, orientation: Orientation) -> Option<(Col
     let (tw, th) = (rgb_img.width() as usize, rgb_img.height() as usize);
     let raw = rgb_img.into_raw();
     let mood = mood_from_lum(mean_luminance_rgb(&raw));
+    let color_family = dominant_color_family(&raw);
+    let dhash = compute_dhash(&raw, tw, th);
     let color_img = ColorImage::from_rgb([tw, th], &raw);
-    Some((color_img, mood))
+    Some((color_img, mood, color_family, dhash))
 }
 
 fn prettify_title(path: &Path) -> String {
@@ -294,7 +400,9 @@ fn prettify_title(path: &Path) -> String {
 }
 
 /// Fast header-only load for currently active desktop wallpapers on startup.
-pub fn load_single_entry(path_str: &str) -> Option<(IndexedEntry, Option<(ColorImage, ThemeMode)>)> {
+pub fn load_single_entry(
+    path_str: &str,
+) -> Option<(IndexedEntry, Option<(ColorImage, ThemeMode, ColorFamily, u64)>)> {
     let p = Path::new(path_str);
     if !p.is_file() {
         return None;
@@ -302,6 +410,7 @@ pub fn load_single_entry(path_str: &str) -> Option<(IndexedEntry, Option<(ColorI
     let dim = imagesize::size(p).ok()?;
     let w = dim.width.max(1) as u32;
     let h = dim.height.max(1) as u32;
+    let file_size = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
     let orientation = if w >= h {
         Orientation::Landscape
     } else {
@@ -315,16 +424,17 @@ pub fn load_single_entry(path_str: &str) -> Option<(IndexedEntry, Option<(ColorI
             file_name: p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string(),
             width: w,
             height: h,
+            file_size,
             orientation,
         },
         thumb,
     ))
 }
 
-/// Ultra-fast header-only folder index (<100ms for hundreds of 8K wallpapers!).
+/// Ultra-fast header-only multi-folder index (<100ms for hundreds of 8K wallpapers!).
 /// Thumbnails are decoded lazily on-demand by `ThumbPool` only when visible.
-pub fn spawn_folder_index(
-    folder: String,
+pub fn spawn_folders_index(
+    folders: Vec<String>,
     recursive: bool,
     existing_paths: HashSet<String>,
     ctx: egui::Context,
@@ -335,10 +445,16 @@ pub fn spawn_folder_index(
         .name("lumedesk_indexer".into())
         .spawn(move || {
             let start = std::time::Instant::now();
-            let root = Path::new(&folder);
+            let mut seen = HashSet::new();
             let mut paths = Vec::new();
-            collect_images(root, recursive, &mut paths);
+            for folder in &folders {
+                let root = Path::new(folder);
+                if root.is_dir() {
+                    collect_images(root, recursive, &mut paths);
+                }
+            }
             paths.sort();
+            paths.retain(|p| seen.insert(p.clone()));
 
             let mut batch = Vec::with_capacity(48);
             let mut total = 0usize;
@@ -354,6 +470,7 @@ pub fn spawn_folder_index(
                 };
                 let w = dim.width.max(1) as u32;
                 let h = dim.height.max(1) as u32;
+                let file_size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                 let orientation = if w >= h {
                     Orientation::Landscape
                 } else {
@@ -370,6 +487,7 @@ pub fn spawn_folder_index(
                         .to_string(),
                     width: w,
                     height: h,
+                    file_size,
                     orientation,
                 });
 

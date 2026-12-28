@@ -3,6 +3,7 @@
 mod app;
 mod config;
 mod crop;
+mod dedup;
 mod fonts;
 mod mock_data;
 mod models;

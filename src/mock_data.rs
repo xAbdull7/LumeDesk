@@ -1,4 +1,4 @@
-use crate::models::{HotkeyBinding, LookPreset, Orientation, ThemeMode, WallpaperItem};
+use crate::models::{ColorFamily, HotkeyBinding, LookPreset, Orientation, ThemeMode, WallpaperItem};
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 use std::collections::HashMap;
 
@@ -19,6 +19,9 @@ pub fn sample_wallpapers() -> Vec<WallpaperItem> {
             palette: [0x090d1f, 0x1e2958, 0x3b82f6, 0x34d399],
             sun_pos: [0.72, 0.28],
             style_seed: 1,
+            color_family: ColorFamily::Cool,
+            dhash: None,
+            file_size: 0,
         },
         WallpaperItem {
             id: 2,
@@ -35,6 +38,9 @@ pub fn sample_wallpapers() -> Vec<WallpaperItem> {
             palette: [0x0c0a09, 0x2c1b15, 0x9a3412, 0xf97316],
             sun_pos: [0.24, 0.34],
             style_seed: 2,
+            color_family: ColorFamily::Warm,
+            dhash: None,
+            file_size: 0,
         },
         WallpaperItem {
             id: 3,
@@ -51,6 +57,9 @@ pub fn sample_wallpapers() -> Vec<WallpaperItem> {
             palette: [0xfff7ed, 0xfed7aa, 0xfb923c, 0xc2410c],
             sun_pos: [0.68, 0.30],
             style_seed: 4,
+            color_family: ColorFamily::Warm,
+            dhash: None,
+            file_size: 0,
         },
         WallpaperItem {
             id: 4,
@@ -67,6 +76,9 @@ pub fn sample_wallpapers() -> Vec<WallpaperItem> {
             palette: [0xf0f7ff, 0xbfdbfe, 0x60a5fa, 0x1e40af],
             sun_pos: [0.32, 0.26],
             style_seed: 5,
+            color_family: ColorFamily::Cool,
+            dhash: None,
+            file_size: 0,
         },
         WallpaperItem {
             id: 5,
@@ -83,6 +95,9 @@ pub fn sample_wallpapers() -> Vec<WallpaperItem> {
             palette: [0x09051a, 0x3b0764, 0x8b5cf6, 0xec4899],
             sun_pos: [0.50, 0.24],
             style_seed: 7,
+            color_family: ColorFamily::Purple,
+            dhash: None,
+            file_size: 0,
         },
         WallpaperItem {
             id: 6,
@@ -99,6 +114,9 @@ pub fn sample_wallpapers() -> Vec<WallpaperItem> {
             palette: [0x09090d, 0x1e2433, 0xea580c, 0xfbbf24],
             sun_pos: [0.38, 0.28],
             style_seed: 9,
+            color_family: ColorFamily::Warm,
+            dhash: None,
+            file_size: 0,
         },
         WallpaperItem {
             id: 7,
@@ -115,6 +133,9 @@ pub fn sample_wallpapers() -> Vec<WallpaperItem> {
             palette: [0xfafaf9, 0xe7e5e4, 0xfdba74, 0x9a3412],
             sun_pos: [0.52, 0.26],
             style_seed: 10,
+            color_family: ColorFamily::Mono,
+            dhash: None,
+            file_size: 0,
         },
         WallpaperItem {
             id: 8,
@@ -131,6 +152,9 @@ pub fn sample_wallpapers() -> Vec<WallpaperItem> {
             palette: [0xf0f9ff, 0xbae6fd, 0x0ea5e9, 0x0c4a6e],
             sun_pos: [0.40, 0.22],
             style_seed: 11,
+            color_family: ColorFamily::Cool,
+            dhash: None,
+            file_size: 0,
         },
     ]
 }

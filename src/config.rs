@@ -6,11 +6,19 @@ use std::fs;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CollectionDef {
+    pub name: String,
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedLook {
     pub name: String,
     pub mode: ThemeModeSer,
     pub main_path: String,
     pub vertical_path: String,
+    #[serde(default)]
+    pub collection: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +139,7 @@ impl From<SlideshowIntervalSer> for SlideshowInterval {
 pub enum SlideshowPoolSer {
     All,
     Favorites,
+    Collection,
 }
 
 impl From<SlideshowPool> for SlideshowPoolSer {
@@ -138,6 +147,7 @@ impl From<SlideshowPool> for SlideshowPoolSer {
         match p {
             SlideshowPool::All => Self::All,
             SlideshowPool::Favorites => Self::Favorites,
+            SlideshowPool::Collection => Self::Collection,
         }
     }
 }
@@ -147,6 +157,7 @@ impl From<SlideshowPoolSer> for SlideshowPool {
         match p {
             SlideshowPoolSer::All => Self::All,
             SlideshowPoolSer::Favorites => Self::Favorites,
+            SlideshowPoolSer::Collection => Self::Collection,
         }
     }
 }
@@ -155,6 +166,7 @@ impl From<SlideshowPoolSer> for SlideshowPool {
 #[serde(default)]
 pub struct PersistedConfig {
     pub wallpaper_folder: String,
+    pub folders: Vec<String>,
     pub scan_subfolders: bool,
     pub minimize_to_tray: bool,
     pub avoid_repeating_recent: bool,
@@ -163,6 +175,7 @@ pub struct PersistedConfig {
     pub sync_lock_screen: bool,
     pub slideshow_interval: SlideshowIntervalSer,
     pub slideshow_pool: SlideshowPoolSer,
+    pub slideshow_collection: Option<String>,
     pub slideshow_paused: bool,
     pub link_apps_and_system: bool,
     pub sync_wallpapers_with_theme: bool,
@@ -175,6 +188,7 @@ pub struct PersistedConfig {
     pub sun_lon: f64,
     pub fit_mode: FitModeSer,
     pub favorites: Vec<String>,
+    pub collections: Vec<CollectionDef>,
     pub tone_overrides: HashMap<String, ThemeModeSer>,
     pub crops: HashMap<String, CropState>,
     pub custom_looks: Vec<SavedLook>,
@@ -184,6 +198,7 @@ impl Default for PersistedConfig {
     fn default() -> Self {
         Self {
             wallpaper_folder: String::new(),
+            folders: Vec::new(),
             scan_subfolders: true,
             minimize_to_tray: true,
             avoid_repeating_recent: true,
@@ -192,6 +207,7 @@ impl Default for PersistedConfig {
             sync_lock_screen: false,
             slideshow_interval: SlideshowIntervalSer::Off,
             slideshow_pool: SlideshowPoolSer::All,
+            slideshow_collection: None,
             slideshow_paused: false,
             link_apps_and_system: true,
             sync_wallpapers_with_theme: true,
@@ -204,6 +220,7 @@ impl Default for PersistedConfig {
             sun_lon: 31.2357,
             fit_mode: FitModeSer::Fill,
             favorites: Vec::new(),
+            collections: Vec::new(),
             tone_overrides: HashMap::new(),
             crops: HashMap::new(),
             custom_looks: Vec::new(),

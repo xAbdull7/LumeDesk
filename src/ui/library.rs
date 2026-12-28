@@ -1,6 +1,8 @@
 use crate::app::LumeDeskApp;
 use crate::fonts;
-use crate::models::{LibraryOrientFilter, LibraryToneFilter, Orientation, ThemeMode, WallpaperItem};
+use crate::models::{
+    ColorFamily, LibraryOrientFilter, LibraryToneFilter, Orientation, ThemeMode, WallpaperItem,
+};
 use crate::theme::Palette;
 use crate::ui::widgets::{self, Icon};
 use eframe::egui::{
@@ -92,18 +94,149 @@ pub fn render(app: &mut LumeDeskApp, ctx: &egui::Context, ui: &mut egui::Ui, p: 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if !app.has_real_folder() {
-                if widgets::solid_pill(ui, p, "Choose Folder", Some(Icon::Folder)).clicked() {
-                    app.pick_wallpaper_folder(ctx);
+                if widgets::solid_pill(ui, p, "Add Folder", Some(Icon::Folder)).clicked() {
+                    app.add_wallpaper_folder(ctx);
                 }
             } else {
                 if widgets::neutral_pill(ui, p, "Rescan", Some(Icon::Shuffle)).clicked() {
                     app.start_folder_scan(ctx);
                 }
-                if widgets::neutral_pill(ui, p, "Folder", Some(Icon::Folder)).clicked() {
-                    app.pick_wallpaper_folder(ctx);
+                if widgets::neutral_pill(ui, p, "Dupes", None).clicked() {
+                    app.start_duplicate_scan(ctx);
+                }
+                if widgets::neutral_pill(ui, p, "+ Folder", Some(Icon::Folder)).clicked() {
+                    app.add_wallpaper_folder(ctx);
                 }
             }
         });
+    });
+
+    ui.add_space(8.0);
+
+    // Row 2: Color palette dot filter + Collections chips
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+
+        // Color dot filter pills
+        for cf in ColorFamily::FILTERS {
+            let active = app.library_color == cf;
+            if cf == ColorFamily::All {
+                let lbl_col = if active { p.on_solid } else { p.label_2 };
+                let bg = if active { p.solid_bg } else { p.track };
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(34.0, 24.0), Sense::click());
+                ui.painter().rect_filled(r, CornerRadius::same(12), bg);
+                ui.painter().text(
+                    r.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "All",
+                    fonts::semibold(10.5),
+                    lbl_col,
+                );
+                if resp
+                    .on_hover_text("All colors")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    app.library_color = ColorFamily::All;
+                }
+            } else {
+                let sw = cf.swatch();
+                let dot_col = Color32::from_rgb(sw[0], sw[1], sw[2]);
+                let (r, resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
+                if active {
+                    ui.painter().circle_stroke(
+                        r.center(),
+                        10.5,
+                        Stroke::new(1.8_f32, p.ring),
+                    );
+                }
+                ui.painter().circle_filled(r.center(), if active { 7.0 } else { 6.5 }, dot_col);
+                if resp
+                    .on_hover_text(cf.label())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    app.library_color = if active { ColorFamily::All } else { cf };
+                }
+            }
+        }
+
+        ui.add_space(10.0);
+        let sep_r = ui.allocate_exact_size(Vec2::new(1.0, 16.0), Sense::hover()).0;
+        ui.painter()
+            .line_segment([sep_r.center_top(), sep_r.center_bottom()], Stroke::new(1.0_f32, p.separator_strong));
+        ui.add_space(6.0);
+
+        // Collections chips
+        let all_col_active = app.library_collection.is_none();
+        let (ac_r, ac_resp) = ui.allocate_exact_size(Vec2::new(72.0, 24.0), Sense::click());
+        ui.painter().rect_filled(
+            ac_r,
+            CornerRadius::same(12),
+            if all_col_active { p.solid_bg } else { p.track },
+        );
+        ui.painter().text(
+            ac_r.center(),
+            egui::Align2::CENTER_CENTER,
+            "All Sets",
+            fonts::semibold(10.5),
+            if all_col_active { p.on_solid } else { p.label_2 },
+        );
+        if ac_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            app.library_collection = None;
+        }
+
+        let col_names: Vec<String> = app.collections.iter().map(|c| c.name.clone()).collect();
+        let mut del_col = None;
+        for name in col_names {
+            let active = app.library_collection.as_deref() == Some(name.as_str());
+            let w_est = (name.len() as f32 * 6.8 + 22.0).clamp(48.0, 128.0);
+            let (cr, cresp) = ui.allocate_exact_size(Vec2::new(w_est, 24.0), Sense::click());
+            ui.painter().rect_filled(
+                cr,
+                CornerRadius::same(12),
+                if active { p.solid_bg } else { p.track },
+            );
+            ui.painter().text(
+                cr.center(),
+                egui::Align2::CENTER_CENTER,
+                &name,
+                fonts::semibold(10.5),
+                if active { p.on_solid } else { p.label_2 },
+            );
+            let cresp = cresp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            if cresp.clicked() {
+                app.library_collection = if active { None } else { Some(name.clone()) };
+            }
+            cresp.context_menu(|ui| {
+                if ui.button(format!("Delete \"{name}\"")).clicked() {
+                    del_col = Some(name.clone());
+                    ui.close_menu();
+                }
+            });
+        }
+        if let Some(name) = del_col {
+            app.delete_collection(ctx, &name);
+        }
+
+        // Inline "+ Collection" quick creator
+        Frame::new()
+            .fill(p.track)
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(8, 3))
+            .show(ui, |ui| {
+                let te = ui.add(
+                    egui::TextEdit::singleline(&mut app.new_collection_name)
+                        .hint_text("+ Set…")
+                        .text_color(p.label)
+                        .frame(false)
+                        .desired_width(64.0),
+                );
+                if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    let name = app.new_collection_name.clone();
+                    app.create_collection(ctx, name);
+                }
+            });
     });
 
     ui.add_space(12.0);
@@ -155,6 +288,14 @@ pub fn render(app: &mut LumeDeskApp, ctx: &egui::Context, ui: &mut egui::Ui, p: 
 
     // Filter full library cleanly
     let search = app.library_search.trim().to_lowercase();
+    let active_col = app.library_collection.clone();
+    let col_paths: Option<std::collections::HashSet<String>> = active_col.as_ref().and_then(|name| {
+        app.collections
+            .iter()
+            .find(|c| &c.name == name)
+            .map(|c| c.paths.iter().cloned().collect())
+    });
+
     let filtered: Vec<WallpaperItem> = app
         .wallpapers
         .iter()
@@ -168,6 +309,14 @@ pub fn render(app: &mut LumeDeskApp, ctx: &egui::Context, ui: &mut egui::Ui, p: 
             LibraryToneFilter::Favorites => wp.favorite,
             LibraryToneFilter::Light => wp.mood_detected && wp.mood == ThemeMode::Light,
             LibraryToneFilter::Dark => wp.mood_detected && wp.mood == ThemeMode::Dark,
+        })
+        .filter(|wp| match app.library_color {
+            ColorFamily::All => true,
+            cf => wp.mood_detected && wp.color_family == cf,
+        })
+        .filter(|wp| match &col_paths {
+            None => true,
+            Some(set) => set.contains(&wp.file_path),
         })
         .filter(|wp| {
             search.is_empty()
@@ -470,6 +619,29 @@ pub fn render(app: &mut LumeDeskApp, ctx: &egui::Context, ui: &mut egui::Ui, p: 
                     if app.monitors.len() > 1 && ui.button("Frame for Display 2…").clicked() {
                         app.open_crop_editor(ctx, 1, wp.id);
                         ui.close_menu();
+                    }
+                    if app.monitors.len() >= 2 && ui.button("Span across all displays").clicked() {
+                        app.span_wallpaper_across_displays(ctx, wp.id);
+                        ui.close_menu();
+                    }
+                    if !app.collections.is_empty() {
+                        ui.separator();
+                        let col_names: Vec<String> =
+                            app.collections.iter().map(|c| c.name.clone()).collect();
+                        ui.menu_button("Collections", |ui| {
+                            for name in col_names {
+                                let in_col = app.is_in_collection(&name, &wp.file_path);
+                                let lbl = if in_col {
+                                    format!("✓  {name}")
+                                } else {
+                                    format!("    {name}")
+                                };
+                                if ui.button(lbl).clicked() {
+                                    app.toggle_in_collection(ctx, &name, &wp.file_path);
+                                    ui.close_menu();
+                                }
+                            }
+                        });
                     }
                     ui.separator();
                     if ui.button(format!("Tag as {}", wp.mood.flipped().label())).clicked() {

@@ -1,5 +1,6 @@
 mod crop_modal;
 mod desk;
+mod dupes_modal;
 mod library;
 mod looks;
 mod settings_sheet;
@@ -126,6 +127,8 @@ pub fn render_shell(app: &mut LumeDeskApp, ctx: &egui::Context, p: Palette) {
 
     if app.crop_editor.is_some() {
         crop_modal::render(app, ctx, screen, p);
+    } else if app.dupes_open {
+        dupes_modal::render(app, ctx, screen, p);
     } else if app.settings_open {
         settings_sheet::render(app, ctx, screen, p);
     }
