@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs><clipPath id="sq"><rect width="1024" height="1024" rx="224"/></clipPath></defs>
+  <g clip-path="url(#sq)">
+    
+      <rect width="1024" height="1024" fill="#F4F5F8"/>
+      <!-- Wide sculpted organic horizontal pebble-plate -->
+      <path d="M 184 528 C 180 392, 294 310, 446 318 C 538 322, 594 378, 578 460 C 562 544, 514 606, 488 696 C 466 774, 412 812, 344 794 C 242 768, 188 656, 184 528 Z" fill="#111318"/>
+      <!-- Taller slender organic vertical pebble-plate -->
+      <path d="M 628 326 C 646 250, 742 246, 782 316 C 836 410, 846 616, 814 720 C 788 806, 680 820, 606 792 C 530 762, 518 686, 548 610 C 580 530, 610 402, 628 326 Z" fill="#111318"/>
+      <!-- Single vivid vermilion-orange sun sphere -->
+      <circle cx="578" cy="240" r="56" fill="#F97316"/>
+    
+  </g>
+</svg>

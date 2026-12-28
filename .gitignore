@@ -1,0 +1,8 @@
+/target
+*.log
+config.toml
+.DS_Store
+Thumbs.db
+.agents/
+skills-lock.json
+assets/icon-concepts/
